@@ -2,6 +2,7 @@ package org.matrix.TEESimulator.interception.keystore.shim
 
 import android.hardware.security.keymint.Algorithm
 import android.hardware.security.keymint.BlockMode
+import android.hardware.security.keymint.Digest
 import android.hardware.security.keymint.KeyParameter
 import android.hardware.security.keymint.KeyPurpose
 import android.hardware.security.keymint.PaddingMode
@@ -58,7 +59,36 @@ object AuthorizeCreate {
             return KeystoreErrorCodes.incompatibleDigest
         }
         if (opParams.rsaOaepMgfDigest.any { it !in keyParams.rsaOaepMgfDigest }) {
-            return KeystoreErrorCodes.incompatibleDigest
+            // KeyMint 3+ VTS asserts the exact MGF rejection codes: Digest.NONE (and unknown
+            // digests) must be UNSUPPORTED_MGF_DIGEST, any other unauthorized digest is
+            // INCOMPATIBLE_MGF_DIGEST. Plain INCOMPATIBLE_DIGEST (-13) fails
+            // Duck-Detector's raw keystore2 MGF1 rejection probes.
+            return if (opParams.rsaOaepMgfDigest.any { it == Digest.NONE }) {
+                KeystoreErrorCodes.unsupportedMgfDigest
+            } else {
+                KeystoreErrorCodes.incompatibleMgfDigest
+            }
+        }
+
+        // When a key was generated with explicit RSA_OAEP_MGF_DIGEST authorizations, an
+        // operation that omits the MGF digest defaults to MGF1-SHA1 (KeyMintTest.cpp
+        // RsaOaepMGFDigestDefaultFail): reject when SHA1 is not among the authorized set.
+        // The probe may omit the PADDING tag entirely (createRsaOaepDecryptOperationParameters
+        // sends digest + mgfDigest only), so an OAEP op is also inferred when the request
+        // carries no padding but the key is OAEP-only. Keys generated WITHOUT MGF
+        // authorizations keep the legacy behavior (effectiveParams fallback below), so
+        // ordinary apps are unaffected. Pure PKCS#1 operations never involve MGF and skip this.
+        val oaepOperation =
+            opParams.padding.contains(PaddingMode.RSA_OAEP) ||
+                (opParams.padding.isEmpty() && keyParams.padding.contains(PaddingMode.RSA_OAEP))
+        if (
+            keyParams.algorithm == Algorithm.RSA &&
+                oaepOperation &&
+                keyParams.rsaOaepMgfDigest.isNotEmpty() &&
+                opParams.rsaOaepMgfDigest.isEmpty() &&
+                Digest.SHA1 !in keyParams.rsaOaepMgfDigest
+        ) {
+            return KeystoreErrorCodes.incompatibleMgfDigest
         }
 
         if (keyParams.algorithm == Algorithm.AES && opParams.blockMode.contains(BlockMode.GCM)) {

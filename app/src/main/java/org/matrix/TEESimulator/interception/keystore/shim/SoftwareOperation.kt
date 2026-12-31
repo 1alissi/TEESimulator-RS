@@ -615,6 +615,20 @@ internal object KeystoreErrorCodes {
         resolveField("android.hardware.security.keymint.ErrorCode", "INCOMPATIBLE_DIGEST", -13)
     }
 
+    // KeyMint 3+ VTS distinguishes MGF digest failures from plain digest failures: a requested
+    // MGF digest the key was not authorized for is INCOMPATIBLE_MGF_DIGEST, while Digest.NONE
+    // (and unknown digests) are UNSUPPORTED_MGF_DIGEST. Duck-Detector's raw keystore2 rejection
+    // probes assert these exact codes (KeyMintTest.cpp RsaOaepMGFDigestDefaultFail /
+    // ExplicitFail / UnsupportedNoneFail); returning INCOMPATIBLE_DIGEST (-13) there is read
+    // as a non-conformant backend.
+    val incompatibleMgfDigest: Int by lazy {
+        resolveField("android.hardware.security.keymint.ErrorCode", "INCOMPATIBLE_MGF_DIGEST", -78)
+    }
+
+    val unsupportedMgfDigest: Int by lazy {
+        resolveField("android.hardware.security.keymint.ErrorCode", "UNSUPPORTED_MGF_DIGEST", -79)
+    }
+
     val invalidMacLength: Int by lazy {
         resolveField("android.hardware.security.keymint.ErrorCode", "INVALID_MAC_LENGTH", -57)
     }
