@@ -236,6 +236,14 @@ private class CipherPrimitive(
     // divergence.
     private var dataSeen = false
 
+    // Set when updateAad was rejected with INVALID_TAG after plaintext was already fed.
+    // KeyMint VTS EncryptionOperationsTest.AesGcmAadOutOfOrder expects the handle to be
+    // discarded after that error (a following abort must answer
+    // INVALID_OPERATION_HANDLE), so SoftwareOperation uses this to mirror keystore2's
+    // cleanup instead of letting a later abort() succeed.
+    var rejectedLateAad = false
+        private set
+
     override fun updateAad(aadInput: ByteArray?) {
         if (!isAead) {
             if (!VendorQuirks.nonAeadUpdateAadSucceeds()) {
@@ -245,6 +253,7 @@ private class CipherPrimitive(
         }
         if (aadInput != null) {
             if (dataSeen) {
+                rejectedLateAad = true
                 throw ServiceSpecificException(
                     KeystoreErrorCodes.invalidTag,
                     "AEAD AAD provided after data",
@@ -501,6 +510,19 @@ class SoftwareOperation(
             SystemLogger.info(
                 "[SoftwareOp TX_ID: $txId] updateAad() THREW class=${throwable::class.java.name} code=$code msg=${throwable.message} top=$top"
             )
+            if (throwable is ServiceSpecificException &&
+                throwable.errorCode == KeystoreErrorCodes.invalidTag &&
+                (primitive as? CipherPrimitive)?.rejectedLateAad == true
+            ) {
+                // VTS AesGcmAadOutOfOrder: once late updateAad fails with INVALID_TAG the
+                // keystore2 operation is gone; a following abort must answer
+                // INVALID_OPERATION_HANDLE (-28) instead of succeeding. Finalize here so
+                // abort()/update()/finish() go through checkActive().
+                finalized = true
+                SystemLogger.info(
+                    "[SoftwareOp TX_ID: $txId] late-AAD INVALID_TAG invalidated operation handle"
+                )
+            }
             throw throwable
         }
     }
@@ -543,6 +565,10 @@ class SoftwareOperation(
     }
 
     fun abort() {
+        // A finalized/errored operation no longer has a live handle (keystore2 discards it
+        // after finish or a terminal HAL error), so abort mirrors the platform's
+        // INVALID_OPERATION_HANDLE instead of pretending the abort succeeded.
+        checkActive()
         finalized = true
         primitive.abort()
         SystemLogger.debug("[SoftwareOp TX_ID: $txId] Operation aborted.")
