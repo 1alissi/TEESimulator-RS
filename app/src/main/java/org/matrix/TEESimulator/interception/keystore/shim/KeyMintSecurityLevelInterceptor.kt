@@ -1796,6 +1796,21 @@ private fun KeyMintAttestation.toAuthorizations(
     this.padding.forEach {
         authList.add(createAuth(Tag.PADDING, KeyParameterValue.paddingMode(it)))
     }
+    // Echo the caller-requested RSA_OAEP_MGF_DIGEST into keyCharacteristics. A compliant
+    // KeyMint reference TA carries a caller-supplied value through unconditionally and never
+    // synthesizes the tag when the caller did not ask for one, so emitting it only when the
+    // generateKey params explicitly requested it mirrors real hardware exactly. Without this,
+    // Duck-Detector's crypto capability probe reports "RSA-OAEP MGF1 auth failed" and
+    // "explicit-<digest>=rejected" for every explicitly requested MGF digest
+    // (JingMatrix/TEESimulator#321, characteristics echo patch by benjamindaines, ported from
+    // the v4 C++ keymint_router to this generate-mode metadata builder). Non-OAEP RSA keys,
+    // EC keys, and keys whose callers never requested an MGF digest are untouched, so the
+    // EC P-256 generate-mode parcel fingerprint this fork keys on is unaffected.
+    if (this.rsaOaepMgfDigest.isNotEmpty()) {
+        this.rsaOaepMgfDigest.forEach {
+            authList.add(createAuth(Tag.RSA_OAEP_MGF_DIGEST, KeyParameterValue.digest(it)))
+        }
+    }
     if (this.rsaPublicExponent != null) {
         authList.add(
             createAuth(
