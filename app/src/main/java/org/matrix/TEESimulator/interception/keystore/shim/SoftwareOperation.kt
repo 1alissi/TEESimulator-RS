@@ -228,6 +228,14 @@ private class CipherPrimitive(
             }
         }
 
+    // KeyMint forbids providing AAD after plaintext data for AEAD operations
+    // (VTS EncryptionOperationsTest.AesGcmAadOutOfOrder): the late updateAad must be
+    // rejected with ErrorCode.INVALID_TAG (-40). The JCA Cipher accepts interleaved
+    // AAD, so the ordering must be enforced here explicitly or Duck-Detector's raw
+    // keystore2 GCM order probe reports "late AAD accepted" as a conformant-backend
+    // divergence.
+    private var dataSeen = false
+
     override fun updateAad(aadInput: ByteArray?) {
         if (!isAead) {
             if (!VendorQuirks.nonAeadUpdateAadSucceeds()) {
@@ -235,14 +243,26 @@ private class CipherPrimitive(
             }
             return
         }
-        if (aadInput != null) cipher.updateAAD(aadInput)
+        if (aadInput != null) {
+            if (dataSeen) {
+                throw ServiceSpecificException(
+                    KeystoreErrorCodes.invalidTag,
+                    "AEAD AAD provided after data",
+                )
+            }
+            cipher.updateAAD(aadInput)
+        }
     }
 
-    override fun update(data: ByteArray?): ByteArray? =
-        if (data != null) cipher.update(data) else null
+    override fun update(data: ByteArray?): ByteArray? {
+        if (data != null) dataSeen = true
+        return if (data != null) cipher.update(data) else null
+    }
 
-    override fun finish(data: ByteArray?, signature: ByteArray?): ByteArray? =
-        if (data != null) cipher.doFinal(data) else cipher.doFinal()
+    override fun finish(data: ByteArray?, signature: ByteArray?): ByteArray? {
+        if (data != null) dataSeen = true
+        return if (data != null) cipher.doFinal(data) else cipher.doFinal()
+    }
 
     override fun getBeginParameters(): Array<KeyParameter>? {
         val iv = cipher.iv ?: return null

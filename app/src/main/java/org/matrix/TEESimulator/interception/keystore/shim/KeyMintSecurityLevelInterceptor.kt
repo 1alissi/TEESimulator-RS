@@ -342,6 +342,16 @@ class KeyMintSecurityLevelInterceptor(
         data: Parcel,
     ): TransactionResult =
         runCatching {
+                if (securityLevel == SecurityLevel.STRONGBOX) {
+                    // Mirror the generateKey decline: operations on StrongBox-tier keys are
+                    // refused with HARDWARE_TYPE_UNAVAILABLE (-68) just as on hardware without
+                    // a discrete secure element, so previously persisted StrongBox keys fail
+                    // consistently instead of operating on a TEE-shaped chain.
+                    SystemLogger.info(
+                        "[TX_ID: $txId] StrongBox hardware unavailable for uid=$callingUid → declining createOperation"
+                    )
+                    return InterceptorUtils.createErrorReply(KEYMINT_HARDWARE_TYPE_UNAVAILABLE)
+                }
                 SystemLogger.debug(
                     "[TX_ID: $txId] createOperation parcel: dataSize=${data.dataSize()} dataAvail=${data.dataAvail()} dataPos=${data.dataPosition()}"
                 )
@@ -540,6 +550,23 @@ class KeyMintSecurityLevelInterceptor(
             SystemLogger.uidLogRaw(callingUid, txId, "genkey-request", "len=${req.size}", req)
         }
         val oversized = data.dataSize() > MAX_ALIAS_LENGTH
+
+        // StrongBox decline: this fork emulates a StrongBox IKeystoreSecurityLevel instance on
+        // a device with no discrete secure element, but the keybox certificate chain has no
+        // StrongBox intermediate subject, and KeyMint 3+ CTS semantics require one for any
+        // StrongBox-tier attestation chain. A hardware StrongBox would have refused generation
+        // outright with HARDWARE_TYPE_UNAVAILABLE (-68), which the framework maps to
+        // StrongBoxUnavailableException and callers treat as a graceful fallback signal. Doing
+        // the same keeps Duck-Detector's StrongBox suite on the no-hardware path (empty chain →
+        // warning, no hard failure) instead of emitting a TEE-shaped chain that fails the
+        // StrongBox intermediate-subject check. Apps requesting StrongBox fall back to TEE,
+        // which is exactly what they do on devices without a discrete secure element.
+        if (securityLevel == SecurityLevel.STRONGBOX) {
+            SystemLogger.info(
+                "[TX_ID: $txId] StrongBox hardware unavailable for uid=$callingUid → declining generateKey"
+            )
+            return InterceptorUtils.createErrorReply(KEYMINT_HARDWARE_TYPE_UNAVAILABLE)
+        }
 
         return runCatching {
                 data.enforceInterface(IKeystoreSecurityLevel.DESCRIPTOR)
@@ -1507,6 +1534,7 @@ class KeyMintSecurityLevelInterceptor(
         private const val TEE_OP_LATENCY_FLOOR_MS = 4L
         private const val KEYMINT_TOO_MANY_OPERATIONS = -29
         private const val KEYMINT_CANNOT_ATTEST_IDS = -66
+        private const val KEYMINT_HARDWARE_TYPE_UNAVAILABLE = -68
         private const val KEYMINT_UNKNOWN_ERROR = -1000
         private const val SECURE_HW_COMMUNICATION_FAILED = -49
         private const val MAX_CONCURRENT_OPS_PER_UID = 15
